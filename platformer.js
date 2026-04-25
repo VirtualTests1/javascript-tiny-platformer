@@ -137,8 +137,8 @@
     // 标记可达的平台位置
     var reachablePlatforms = [];
     
-    // 边界墙（左右两侧）- 只在需要的高度
-    for (var y = MAP.th - 10; y < MAP.th; y++) {
+    // 边界墙（左右两侧）- 全高度，确保玩家不会掉出地图
+    for (var y = 0; y < MAP.th; y++) {
       cells[0 + y * MAP.tw] = 5;
       cells[(MAP.tw - 1) + y * MAP.tw] = 5;
     }
@@ -147,11 +147,11 @@
     var playerStartX = 3;
     var playerStartY = MAP.th - 4;
     
-    // 创建底部主平台 - 横跨大部分屏幕
+    // 创建底部主平台 - 从左墙到右墙，完全连接，不留缝隙
     var bottomPlatform = {
-      x: 2,
+      x: 0,
       y: MAP.th - 2,
-      length: MAP.tw - 4,
+      length: MAP.tw,
       color: rand(1, 4)
     };
     platforms.push(bottomPlatform);
@@ -165,7 +165,10 @@
       }
     }
     
-    // 从底部向上逐层生成平台 - 确保每层都能从下一层到达
+    // 玩家需要的最小跳跃空间（瓦片数）
+    var MIN_JUMP_SPACE = 5;
+    
+    // 从底部向上逐层生成平台 - 确保每层都能从下一层到达，且有足够跳跃空间
     var layers = 6 + Math.floor(difficulty / 2);
     var platformsPerLayer = 2 + Math.floor(difficulty / 4);
     
@@ -174,11 +177,14 @@
     var currentY = bottomPlatform.y;
     
     for (var layer = 1; layer < layers; layer++) {
-      // 每层之间的垂直距离：3-4个瓦片（在跳跃范围内）
-      var verticalGap = rand(3, 4);
+      // 每层之间的垂直距离：至少 MIN_JUMP_SPACE + 1 个瓦片，确保怪物上方有足够空间
+      // 玩家需要从上方跳踩怪物，所以怪物上方至少需要5个瓦片空间
+      var minGap = MIN_JUMP_SPACE + 1;
+      var maxGap = minGap + 1;
+      var verticalGap = rand(minGap, maxGap);
       currentY -= verticalGap;
       // 确保不会太高
-      if (currentY < 4) break;
+      if (currentY < 6) break;
       layerYs.push(currentY);
     }
     
@@ -281,97 +287,123 @@
     }
     
     // 添加一些连接平台，增加路径多样性
-    for (var conn = 0; conn < 3 + Math.floor(difficulty / 3); conn++) {
+    // 注意：连接平台不能在下方平台上方太近，否则怪物会被卡住
+    for (var conn = 0; conn < 2 + Math.floor(difficulty / 4); conn++) {
       var attempts = 0;
       var placed = false;
       
-      while (!placed && attempts < 20) {
-        // 选择一个已存在平台附近的位置
-        if (platforms.length > 0) {
-          var basePlat = platforms[rand(0, platforms.length - 1)];
+      while (!placed && attempts < 30) {
+        // 随机选择一个Y位置，但必须在现有层之间
+        var connY = rand(8, MAP.th - 10);
+        
+        // 检查这个Y位置是否太靠近任何现有平台（特别是下方有平台的情况）
+        var tooCloseToAnyPlatform = false;
+        var tooCloseAbove = false;
+        
+        for (var pIdx = 0; pIdx < platforms.length; pIdx++) {
+          var p = platforms[pIdx];
+          var yDiff = p.y - connY;
           
-          // 在这个平台上方2-3个瓦片的位置
-          var connY = basePlat.y - rand(2, 3);
-          if (connY < 4) {
-            attempts++;
-            continue;
-          }
-          
-          // 水平位置：与原平台有部分重叠或相邻
-          var connLength = rand(3, 5);
-          var connX = basePlat.x + rand(-2, Math.max(0, basePlat.length - connLength + 2));
-          
-          // 确保在边界内
-          connX = Math.max(2, Math.min(connX, MAP.tw - connLength - 3));
-          
-          // 检查是否重叠
-          var overlaps = false;
-          for (var checkX = connX - 1; checkX < connX + connLength + 1; checkX++) {
-            if (usedPositions[checkX + ',' + connY]) {
-              overlaps = true;
+          // 如果连接平台在现有平台上方
+          if (yDiff > 0 && yDiff < MIN_JUMP_SPACE + 2) {
+            // 检查是否有水平重叠
+            var connLenTemp = rand(3, 5);
+            var connXTemp = rand(2, MAP.tw - connLenTemp - 3);
+            var connEndTemp = connXTemp + connLenTemp - 1;
+            var pEnd = p.x + p.length - 1;
+            
+            var hasOverlap = !(connEndTemp < p.x || pEnd < connXTemp);
+            
+            // 如果有水平重叠且距离太近，会导致下方平台无法生成怪物
+            if (hasOverlap && yDiff < MIN_JUMP_SPACE + 2) {
+              tooCloseToAnyPlatform = true;
               break;
             }
           }
-          
-          if (!overlaps) {
-            // 检查是否可达
-            var canReach = false;
-            for (var rpIdx = 0; rpIdx < reachablePlatforms.length; rpIdx++) {
-              var rp = platforms[reachablePlatforms[rpIdx]];
-              var hDiff = rp.y - connY;
+        }
+        
+        if (tooCloseToAnyPlatform) {
+          attempts++;
+          continue;
+        }
+        
+        // 现在尝试放置连接平台
+        var connLength = rand(3, 5);
+        var connX = rand(2, MAP.tw - connLength - 3);
+        
+        // 检查是否重叠
+        var overlaps = false;
+        for (var checkX = connX - 1; checkX < connX + connLength + 1; checkX++) {
+          if (usedPositions[checkX + ',' + connY]) {
+            overlaps = true;
+            break;
+          }
+        }
+        
+        if (!overlaps) {
+          // 检查是否可达
+          var canReach = false;
+          for (var rpIdx = 0; rpIdx < reachablePlatforms.length; rpIdx++) {
+            var rp = platforms[reachablePlatforms[rpIdx]];
+            var hDiff = rp.y - connY;
+            
+            if (hDiff > 0 && hDiff <= MAX_JUMP_HEIGHT + 1) {
+              var connEnd = connX + connLength - 1;
+              var rpEnd = rp.x + rp.length - 1;
               
-              if (hDiff > 0 && hDiff <= MAX_JUMP_HEIGHT + 1) {
-                var connEnd = connX + connLength - 1;
-                var rpEnd = rp.x + rp.length - 1;
-                
-                var hasOverlap = !(connEnd < rp.x || rpEnd < connX);
-                if (hasOverlap) {
-                  canReach = true;
-                  break;
-                }
-                
-                var hDist = Math.min(
-                  Math.abs(connX - rpEnd),
-                  Math.abs(rp.x - connEnd)
-                );
-                if (hDist <= MAX_JUMP_DISTANCE) {
-                  canReach = true;
-                  break;
-                }
+              var hasOverlap = !(connEnd < rp.x || rpEnd < connX);
+              
+              // 确保不会在下方平台正上方太近且有重叠的位置
+              if (hasOverlap && hDiff < MIN_JUMP_SPACE + 2) {
+                continue; // 跳过，这个位置会导致问题
+              }
+              
+              if (hasOverlap) {
+                canReach = true;
+                break;
+              }
+              
+              var hDist = Math.min(
+                Math.abs(connX - rpEnd),
+                Math.abs(rp.x - connEnd)
+              );
+              if (hDist <= MAX_JUMP_DISTANCE) {
+                canReach = true;
+                break;
+              }
+            }
+          }
+          
+          if (canReach) {
+            var connPlatform = {
+              x: connX,
+              y: connY,
+              length: connLength,
+              color: rand(1, 4)
+            };
+            
+            platforms.push(connPlatform);
+            reachablePlatforms.push(platforms.length - 1);
+            
+            for (var px = connX; px < connX + connLength; px++) {
+              if (px >= 0 && px < MAP.tw) {
+                cells[px + connY * MAP.tw] = connPlatform.color;
+                usedPositions[px + ',' + connY] = true;
               }
             }
             
-            if (canReach) {
-              var connPlatform = {
-                x: connX,
-                y: connY,
-                length: connLength,
-                color: rand(1, 4)
-              };
-              
-              platforms.push(connPlatform);
-              reachablePlatforms.push(platforms.length - 1);
-              
-              for (var px = connX; px < connX + connLength; px++) {
-                if (px >= 0 && px < MAP.tw) {
-                  cells[px + connY * MAP.tw] = connPlatform.color;
-                  usedPositions[px + ',' + connY] = true;
-                }
-              }
-              
-              placed = true;
-            }
+            placed = true;
           }
         }
         attempts++;
       }
     }
     
-    // 生成怪物 - 只放在可达平台上
+    // 生成怪物 - 只放在可达平台上，且上方有足够跳跃空间
     var placedMonsters = 0;
     var monsterAttempts = 0;
     
-    while (placedMonsters < monsterCount && monsterAttempts < 100) {
+    while (placedMonsters < monsterCount && monsterAttempts < 150) {
       // 只从可达平台中选择
       if (reachablePlatforms.length > 0) {
         var platIdx = reachablePlatforms[rand(0, reachablePlatforms.length - 1)];
@@ -389,21 +421,48 @@
         // 检查是否在玩家起始区域附近
         var tooCloseToStart = Math.abs(monsterX - playerStartX) < 5 && Math.abs(monsterY - playerStartY) < 5;
         
-        if (!tooCloseToStart && monsterY > 0 && monsterY < MAP.th - 3) {
-          // 检查平台是否足够长让怪物移动
-          if (platform.length >= 3) {
-            monsters.push(setupEntity({
-              x: t2p(monsterX),
-              y: t2p(monsterY),
-              type: 'monster',
-              properties: {
-                maxdx: rand(4, 6 + Math.floor(difficulty / 2)),
-                left: Math.random() > 0.5,
-                right: Math.random() <= 0.5
+        if (tooCloseToStart) {
+          monsterAttempts++;
+          continue;
+        }
+        
+        // 检查怪物上方是否有足够的跳跃空间
+        // 玩家需要从上方跳踩怪物，所以怪物上方至少需要 MIN_JUMP_SPACE 个瓦片的空间
+        var hasEnoughSpaceAbove = true;
+        
+        // 检查怪物上方 MIN_JUMP_SPACE 个瓦片范围内是否有平台
+        for (var checkY = monsterY - 1; checkY >= Math.max(0, monsterY - MIN_JUMP_SPACE); checkY--) {
+          // 检查怪物X位置及其附近（因为怪物会左右移动）
+          for (var checkOffset = -1; checkOffset <= 1; checkOffset++) {
+            var checkX = monsterX + checkOffset;
+            if (checkX >= 0 && checkX < MAP.tw) {
+              if (cells[checkX + checkY * MAP.tw] > 0) {
+                hasEnoughSpaceAbove = false;
+                break;
               }
-            }));
-            placedMonsters++;
+            }
           }
+          if (!hasEnoughSpaceAbove) break;
+        }
+        
+        if (!hasEnoughSpaceAbove) {
+          monsterAttempts++;
+          continue;
+        }
+        
+        // 检查平台是否足够长让怪物移动
+        if (monsterY > 0 && monsterY < MAP.th - 3 && platform.length >= 3) {
+          monsters.push(setupEntity({
+            x: t2p(monsterX),
+            y: t2p(monsterY),
+            type: 'monster',
+            properties: {
+              maxdx: rand(4, 6 + Math.floor(difficulty / 2)),
+              left: Math.random() > 0.5,
+              right: Math.random() <= 0.5
+            }
+          }));
+          placedMonsters++;
         }
       }
       monsterAttempts++;
