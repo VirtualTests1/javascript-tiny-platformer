@@ -43,6 +43,14 @@
              ((y2 + h2 - 1) < y1))
   }
   
+  function rand(min, max) {
+    return Math.floor(Math.random() * (max - min + 1)) + min;
+  }
+
+  function randFloat(min, max) {
+    return Math.random() * (max - min) + min;
+  }
+  
   //-------------------------------------------------------------------------
   // GAME CONSTANTS AND VARIABLES
   //-------------------------------------------------------------------------
@@ -50,13 +58,13 @@
   var MAP      = { tw: 64, th: 48 },
       TILE     = 32,
       METER    = TILE,
-      GRAVITY  = 9.8 * 6, // default (exagerated) gravity
-      MAXDX    = 15,      // default max horizontal speed (15 tiles per second)
-      MAXDY    = 60,      // default max vertical speed   (60 tiles per second)
-      ACCEL    = 1/2,     // default take 1/2 second to reach maxdx (horizontal acceleration)
-      FRICTION = 1/6,     // default take 1/6 second to stop from maxdx (horizontal friction)
-      IMPULSE  = 1500,    // default player jump impulse
-      COLOR    = { BLACK: '#000000', YELLOW: '#ECD078', BRICK: '#D95B43', PINK: '#C02942', PURPLE: '#542437', GREY: '#333', SLATE: '#53777A', GOLD: 'gold' },
+      GRAVITY  = 9.8 * 6,
+      MAXDX    = 15,
+      MAXDY    = 60,
+      ACCEL    = 1/2,
+      FRICTION = 1/6,
+      IMPULSE  = 1500,
+      COLOR    = { BLACK: '#000000', YELLOW: '#ECD078', BRICK: '#D95B43', PINK: '#C02942', PURPLE: '#542437', GREY: '#333', SLATE: '#53777A', GOLD: 'gold', WHITE: '#FFFFFF' },
       COLORS   = [ COLOR.YELLOW, COLOR.BRICK, COLOR.PINK, COLOR.PURPLE, COLOR.GREY ],
       KEY      = { SPACE: 32, LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40 };
       
@@ -69,13 +77,428 @@
       player   = {},
       monsters = [],
       treasure = [],
-      cells    = [];
+      cells    = [],
+      scorePopups = [],
+      
+      // 游戏状态变量
+      gameState = {
+        level: 1,
+        totalScore: 0,
+        levelScore: 0,
+        targetScore: 0,
+        monstersKilled: 0,
+        totalMonsters: 0,
+        isPaused: false,
+        levelTransition: false
+      };
   
   var t2p      = function(t)     { return t*TILE;                  },
       p2t      = function(p)     { return Math.floor(p/TILE);      },
       cell     = function(x,y)   { return tcell(p2t(x),p2t(y));    },
       tcell    = function(tx,ty) { return cells[tx + (ty*MAP.tw)]; };
   
+  
+  //-------------------------------------------------------------------------
+  // PROCEDURAL LEVEL GENERATION - 确保可达性
+  //-------------------------------------------------------------------------
+  
+  // 玩家最大跳跃高度（瓦片数）
+  var MAX_JUMP_HEIGHT = 5;
+  // 玩家最大跳跃水平距离（瓦片数）
+  var MAX_JUMP_DISTANCE = 6;
+  
+  function generateLevel(level) {
+    cells = [];
+    monsters = [];
+    treasure = [];
+    scorePopups = [];
+    
+    // 初始化空地图
+    for (var i = 0; i < MAP.tw * MAP.th; i++) {
+      cells[i] = 0;
+    }
+    
+    // 难度参数
+    var difficulty = Math.min(level, 20);
+    var monsterCount = 3 + Math.floor(difficulty * 1.2);
+    var treasureCount = 5 + Math.floor(difficulty * 0.8);
+    var targetBase = 50 + level * 30;
+    
+    // 设置目标分数
+    gameState.targetScore = targetBase + rand(0, level * 20);
+    gameState.levelScore = 0;
+    gameState.monstersKilled = 0;
+    gameState.totalMonsters = monsterCount;
+    
+    // 所有平台列表
+    var platforms = [];
+    // 标记已使用的位置
+    var usedPositions = {};
+    // 标记可达的平台位置
+    var reachablePlatforms = [];
+    
+    // 边界墙（左右两侧）- 只在需要的高度
+    for (var y = MAP.th - 10; y < MAP.th; y++) {
+      cells[0 + y * MAP.tw] = 5;
+      cells[(MAP.tw - 1) + y * MAP.tw] = 5;
+    }
+    
+    // 玩家起始位置（左下角安全区域）
+    var playerStartX = 3;
+    var playerStartY = MAP.th - 4;
+    
+    // 创建底部主平台 - 横跨大部分屏幕
+    var bottomPlatform = {
+      x: 2,
+      y: MAP.th - 2,
+      length: MAP.tw - 4,
+      color: rand(1, 4)
+    };
+    platforms.push(bottomPlatform);
+    reachablePlatforms.push(0); // 底部平台是可达的
+    
+    // 渲染底部平台
+    for (var px = bottomPlatform.x; px < bottomPlatform.x + bottomPlatform.length; px++) {
+      if (px >= 0 && px < MAP.tw) {
+        cells[px + bottomPlatform.y * MAP.tw] = bottomPlatform.color;
+        usedPositions[px + ',' + bottomPlatform.y] = true;
+      }
+    }
+    
+    // 从底部向上逐层生成平台 - 确保每层都能从下一层到达
+    var layers = 6 + Math.floor(difficulty / 2);
+    var platformsPerLayer = 2 + Math.floor(difficulty / 4);
+    
+    // 每层的Y坐标
+    var layerYs = [];
+    var currentY = bottomPlatform.y;
+    
+    for (var layer = 1; layer < layers; layer++) {
+      // 每层之间的垂直距离：3-4个瓦片（在跳跃范围内）
+      var verticalGap = rand(3, 4);
+      currentY -= verticalGap;
+      // 确保不会太高
+      if (currentY < 4) break;
+      layerYs.push(currentY);
+    }
+    
+    // 在每层生成平台
+    for (var layerIdx = 0; layerIdx < layerYs.length; layerIdx++) {
+      var layerY = layerYs[layerIdx];
+      var layerPlatforms = [];
+      
+      // 决定这层要生成的平台数量
+      var numPlatforms = Math.min(platformsPerLayer, 3 + rand(0, 1));
+      
+      // 生成平台 - 确保与下层有水平重叠
+      for (var p = 0; p < numPlatforms; p++) {
+        var placed = false;
+        var attempts = 0;
+        
+        while (!placed && attempts < 30) {
+          // 平台长度
+          var platLength = rand(4, 7);
+          
+          // 计算X位置范围 - 确保与下层某个平台有重叠
+          var platX = rand(3, MAP.tw - platLength - 4);
+          
+          // 检查是否与已存在的平台重叠
+          var overlaps = false;
+          for (var checkX = platX - 1; checkX < platX + platLength + 1; checkX++) {
+            if (usedPositions[checkX + ',' + layerY]) {
+              overlaps = true;
+              break;
+            }
+          }
+          
+          if (!overlaps) {
+            // 检查是否可以从下层的某个平台跳上来
+            var canReach = false;
+            
+            // 检查下层的所有平台
+            var lowerLayerY = layerIdx === 0 ? bottomPlatform.y : layerYs[layerIdx - 1];
+            
+            for (var checkPlatIdx = 0; checkPlatIdx < platforms.length; checkPlatIdx++) {
+              var checkPlat = platforms[checkPlatIdx];
+              
+              // 只检查高度差在跳跃范围内的平台
+              var heightDiff = checkPlat.y - layerY;
+              if (heightDiff > 0 && heightDiff <= MAX_JUMP_HEIGHT + 1) {
+                // 检查水平距离是否在跳跃范围内
+                // 计算两个平台的水平重叠或距离
+                var platEnd = platX + platLength - 1;
+                var checkEnd = checkPlat.x + checkPlat.length - 1;
+                
+                // 检查是否有水平重叠或距离足够近
+                var hasOverlap = !(platEnd < checkPlat.x || checkEnd < platX);
+                
+                if (hasOverlap) {
+                  canReach = true;
+                  break;
+                }
+                
+                // 或者水平距离在跳跃范围内
+                var horizontalDist = Math.min(
+                  Math.abs(platX - checkEnd),
+                  Math.abs(checkPlat.x - platEnd)
+                );
+                
+                if (horizontalDist <= MAX_JUMP_DISTANCE) {
+                  canReach = true;
+                  break;
+                }
+              }
+            }
+            
+            if (canReach) {
+              var newPlatform = {
+                x: platX,
+                y: layerY,
+                length: platLength,
+                color: rand(1, 4)
+              };
+              
+              layerPlatforms.push(newPlatform);
+              platforms.push(newPlatform);
+              
+              // 标记为可达
+              reachablePlatforms.push(platforms.length - 1);
+              
+              // 渲染到cells
+              for (var px = platX; px < platX + platLength; px++) {
+                if (px >= 0 && px < MAP.tw) {
+                  cells[px + layerY * MAP.tw] = newPlatform.color;
+                  usedPositions[px + ',' + layerY] = true;
+                }
+              }
+              
+              placed = true;
+            }
+          }
+          attempts++;
+        }
+      }
+    }
+    
+    // 添加一些连接平台，增加路径多样性
+    for (var conn = 0; conn < 3 + Math.floor(difficulty / 3); conn++) {
+      var attempts = 0;
+      var placed = false;
+      
+      while (!placed && attempts < 20) {
+        // 选择一个已存在平台附近的位置
+        if (platforms.length > 0) {
+          var basePlat = platforms[rand(0, platforms.length - 1)];
+          
+          // 在这个平台上方2-3个瓦片的位置
+          var connY = basePlat.y - rand(2, 3);
+          if (connY < 4) {
+            attempts++;
+            continue;
+          }
+          
+          // 水平位置：与原平台有部分重叠或相邻
+          var connLength = rand(3, 5);
+          var connX = basePlat.x + rand(-2, Math.max(0, basePlat.length - connLength + 2));
+          
+          // 确保在边界内
+          connX = Math.max(2, Math.min(connX, MAP.tw - connLength - 3));
+          
+          // 检查是否重叠
+          var overlaps = false;
+          for (var checkX = connX - 1; checkX < connX + connLength + 1; checkX++) {
+            if (usedPositions[checkX + ',' + connY]) {
+              overlaps = true;
+              break;
+            }
+          }
+          
+          if (!overlaps) {
+            // 检查是否可达
+            var canReach = false;
+            for (var rpIdx = 0; rpIdx < reachablePlatforms.length; rpIdx++) {
+              var rp = platforms[reachablePlatforms[rpIdx]];
+              var hDiff = rp.y - connY;
+              
+              if (hDiff > 0 && hDiff <= MAX_JUMP_HEIGHT + 1) {
+                var connEnd = connX + connLength - 1;
+                var rpEnd = rp.x + rp.length - 1;
+                
+                var hasOverlap = !(connEnd < rp.x || rpEnd < connX);
+                if (hasOverlap) {
+                  canReach = true;
+                  break;
+                }
+                
+                var hDist = Math.min(
+                  Math.abs(connX - rpEnd),
+                  Math.abs(rp.x - connEnd)
+                );
+                if (hDist <= MAX_JUMP_DISTANCE) {
+                  canReach = true;
+                  break;
+                }
+              }
+            }
+            
+            if (canReach) {
+              var connPlatform = {
+                x: connX,
+                y: connY,
+                length: connLength,
+                color: rand(1, 4)
+              };
+              
+              platforms.push(connPlatform);
+              reachablePlatforms.push(platforms.length - 1);
+              
+              for (var px = connX; px < connX + connLength; px++) {
+                if (px >= 0 && px < MAP.tw) {
+                  cells[px + connY * MAP.tw] = connPlatform.color;
+                  usedPositions[px + ',' + connY] = true;
+                }
+              }
+              
+              placed = true;
+            }
+          }
+        }
+        attempts++;
+      }
+    }
+    
+    // 生成怪物 - 只放在可达平台上
+    var placedMonsters = 0;
+    var monsterAttempts = 0;
+    
+    while (placedMonsters < monsterCount && monsterAttempts < 100) {
+      // 只从可达平台中选择
+      if (reachablePlatforms.length > 0) {
+        var platIdx = reachablePlatforms[rand(0, reachablePlatforms.length - 1)];
+        var platform = platforms[platIdx];
+        
+        // 不在最底部平台生成怪物（太简单）
+        if (platform.y >= MAP.th - 3 && placedMonsters > 0) {
+          monsterAttempts++;
+          continue;
+        }
+        
+        var monsterX = platform.x + rand(1, platform.length - 2);
+        var monsterY = platform.y - 1;
+        
+        // 检查是否在玩家起始区域附近
+        var tooCloseToStart = Math.abs(monsterX - playerStartX) < 5 && Math.abs(monsterY - playerStartY) < 5;
+        
+        if (!tooCloseToStart && monsterY > 0 && monsterY < MAP.th - 3) {
+          // 检查平台是否足够长让怪物移动
+          if (platform.length >= 3) {
+            monsters.push(setupEntity({
+              x: t2p(monsterX),
+              y: t2p(monsterY),
+              type: 'monster',
+              properties: {
+                maxdx: rand(4, 6 + Math.floor(difficulty / 2)),
+                left: Math.random() > 0.5,
+                right: Math.random() <= 0.5
+              }
+            }));
+            placedMonsters++;
+          }
+        }
+      }
+      monsterAttempts++;
+    }
+    
+    // 生成宝藏 - 只放在可达位置
+    var placedTreasure = 0;
+    var treasureAttempts = 0;
+    
+    while (placedTreasure < treasureCount && treasureAttempts < 100) {
+      var treasureX, treasureY;
+      
+      if (Math.random() > 0.4 && reachablePlatforms.length > 0) {
+        // 放在可达平台上
+        var tPlatIdx = reachablePlatforms[rand(0, reachablePlatforms.length - 1)];
+        var tPlat = platforms[tPlatIdx];
+        treasureX = tPlat.x + rand(1, tPlat.length - 2);
+        treasureY = tPlat.y - 1;
+      } else {
+        // 放在空中，但确保下方有可达平台
+        var foundValid = false;
+        var airAttempts = 0;
+        
+        while (!foundValid && airAttempts < 20) {
+          treasureX = rand(3, MAP.tw - 4);
+          treasureY = rand(5, MAP.th - 6);
+          
+          // 检查下方是否有可达平台（在跳跃范围内）
+          var hasReachablePlatformBelow = false;
+          
+          for (var rpIdx = 0; rpIdx < reachablePlatforms.length; rpIdx++) {
+            var rp = platforms[reachablePlatforms[rpIdx]];
+            
+            // 平台在宝藏下方
+            if (rp.y > treasureY && rp.y - treasureY <= MAX_JUMP_HEIGHT + 2) {
+              // 检查水平对齐
+              if (treasureX >= rp.x && treasureX < rp.x + rp.length) {
+                hasReachablePlatformBelow = true;
+                break;
+              }
+            }
+          }
+          
+          if (hasReachablePlatformBelow) {
+            foundValid = true;
+          }
+          airAttempts++;
+        }
+        
+        if (!foundValid) {
+          treasureAttempts++;
+          continue;
+        }
+      }
+      
+      // 检查是否有效位置
+      var validTreasurePos = true;
+      
+      // 检查是否与怪物重叠
+      for (var m = 0; m < monsters.length; m++) {
+        if (p2t(monsters[m].x) == treasureX && p2t(monsters[m].y) == treasureY) {
+          validTreasurePos = false;
+          break;
+        }
+      }
+      
+      // 检查是否与已放置的宝藏重叠
+      for (var t = 0; t < treasure.length; t++) {
+        if (p2t(treasure[t].x) == treasureX && p2t(treasure[t].y) == treasureY) {
+          validTreasurePos = false;
+          break;
+        }
+      }
+      
+      if (validTreasurePos) {
+        treasure.push(setupEntity({
+          x: t2p(treasureX),
+          y: t2p(treasureY),
+          type: 'treasure',
+          properties: {}
+        }));
+        placedTreasure++;
+      }
+      treasureAttempts++;
+    }
+    
+    // 设置玩家
+    player = setupEntity({
+      x: t2p(playerStartX),
+      y: t2p(playerStartY),
+      type: 'player',
+      properties: {}
+    });
+    player.killed = player.collected = 0;
+  }
   
   //-------------------------------------------------------------------------
   // UPDATE LOOP
@@ -90,9 +513,13 @@
   }
   
   function update(dt) {
+    if (gameState.levelTransition) return;
+    
     updatePlayer(dt);
     updateMonsters(dt);
+    updateScorePopups(dt);
     checkTreasure();
+    checkLevelComplete();
   }
 
   function updatePlayer(dt) {
@@ -129,6 +556,21 @@
   function killMonster(monster) {
     player.killed++;
     monster.dead = true;
+    gameState.monstersKilled++;
+    
+    // 添加分数 (1-5分)
+    var points = rand(1, 5);
+    gameState.levelScore += points;
+    gameState.totalScore += points;
+    
+    // 创建分数弹出效果
+    scorePopups.push({
+      x: monster.x + TILE/2,
+      y: monster.y,
+      points: points,
+      life: 1.0,
+      vy: -50
+    });
   }
 
   function killPlayer(player) {
@@ -140,6 +582,52 @@
   function collectTreasure(t) {
     player.collected++;
     t.collected = true;
+    
+    // 宝藏也给分
+    var points = rand(2, 5);
+    gameState.levelScore += points;
+    gameState.totalScore += points;
+    
+    scorePopups.push({
+      x: t.x + TILE/2,
+      y: t.y,
+      points: points,
+      life: 1.0,
+      vy: -50
+    });
+  }
+
+  function updateScorePopups(dt) {
+    for (var i = scorePopups.length - 1; i >= 0; i--) {
+      var popup = scorePopups[i];
+      popup.y += popup.vy * dt;
+      popup.life -= dt * 1.5;
+      
+      if (popup.life <= 0) {
+        scorePopups.splice(i, 1);
+      }
+    }
+  }
+  
+  function checkLevelComplete() {
+    // 检查是否达到目标分数或消灭所有怪物
+    var allMonstersDead = gameState.monstersKilled >= gameState.totalMonsters;
+    var targetReached = gameState.levelScore >= gameState.targetScore;
+    
+    if ((allMonstersDead || targetReached) && !gameState.levelTransition) {
+      levelComplete();
+    }
+  }
+  
+  function levelComplete() {
+    gameState.levelTransition = true;
+    gameState.level++;
+    
+    // 短暂延迟后生成新关卡
+    setTimeout(function() {
+      generateLevel(gameState.level);
+      gameState.levelTransition = false;
+    }, 1500);
   }
 
   function updateEntity(entity, dt) {
@@ -163,7 +651,7 @@
       entity.ddx = entity.ddx - friction;
   
     if (entity.jump && !entity.jumping && !falling) {
-      entity.ddy = entity.ddy - entity.impulse; // an instant big force impulse
+      entity.ddy = entity.ddy - entity.impulse;
       entity.jumping = true;
     }
   
@@ -174,7 +662,7 @@
   
     if ((wasleft  && (entity.dx > 0)) ||
         (wasright && (entity.dx < 0))) {
-      entity.dx = 0; // clamp at zero to prevent friction from making us jiggle side to side
+      entity.dx = 0;
     }
   
     var tx        = p2t(entity.x),
@@ -242,11 +730,20 @@
   //-------------------------------------------------------------------------
   
   function render(ctx, frame, dt) {
-    ctx.clearRect(0, 0, width, height);
+    // 用纯色填充背景，避免任何残留色块
+    ctx.fillStyle = COLOR.BLACK;
+    ctx.fillRect(0, 0, width, height);
+    
     renderMap(ctx);
     renderTreasure(ctx, frame);
     renderPlayer(ctx, dt);
     renderMonsters(ctx, dt);
+    renderScorePopups(ctx);
+    renderUI(ctx);
+    
+    if (gameState.levelTransition) {
+      renderLevelComplete(ctx);
+    }
   }
 
   function renderMap(ctx) {
@@ -265,16 +762,6 @@
   function renderPlayer(ctx, dt) {
     ctx.fillStyle = COLOR.YELLOW;
     ctx.fillRect(player.x + (player.dx * dt), player.y + (player.dy * dt), TILE, TILE);
-
-    var n, max;
-
-    ctx.fillStyle = COLOR.GOLD;
-    for(n = 0, max = player.collected ; n < max ; n++)
-      ctx.fillRect(t2p(2 + n), t2p(2), TILE/2, TILE/2);
-
-    ctx.fillStyle = COLOR.SLATE;
-    for(n = 0, max = player.killed ; n < max ; n++)
-      ctx.fillRect(t2p(2 + n), t2p(3), TILE/2, TILE/2);
   }
 
   function renderMonsters(ctx, dt) {
@@ -298,6 +785,84 @@
     }
     ctx.globalAlpha = 1;
   }
+  
+  function renderScorePopups(ctx) {
+    ctx.font = 'bold 28px Arial';
+    ctx.textAlign = 'center';
+    
+    for (var i = 0; i < scorePopups.length; i++) {
+      var popup = scorePopups[i];
+      ctx.globalAlpha = popup.life;
+      ctx.fillStyle = COLOR.GOLD;
+      ctx.strokeStyle = COLOR.BLACK;
+      ctx.lineWidth = 3;
+      
+      var text = '+' + popup.points;
+      ctx.strokeText(text, popup.x, popup.y);
+      ctx.fillText(text, popup.x, popup.y);
+    }
+    ctx.globalAlpha = 1;
+  }
+  
+  function renderUI(ctx) {
+    ctx.font = 'bold 28px Arial';
+    ctx.textAlign = 'right';
+    ctx.lineWidth = 4;
+    
+    // 右上角UI - 增加间距
+    var uiX = width - 30;
+    var uiY = 45;
+    
+    // 总得分
+    ctx.fillStyle = COLOR.WHITE;
+    ctx.strokeStyle = COLOR.BLACK;
+    var scoreText = '总分: ' + gameState.totalScore;
+    ctx.strokeText(scoreText, uiX, uiY);
+    ctx.fillText(scoreText, uiX, uiY);
+    
+    // 关卡
+    uiY += 40;
+    var levelText = '第 ' + gameState.level + ' 关';
+    ctx.strokeText(levelText, uiX, uiY);
+    ctx.fillText(levelText, uiX, uiY);
+    
+    // 目标分数
+    uiY += 40;
+    var targetText = '目标: ' + gameState.levelScore + '/' + gameState.targetScore;
+    ctx.fillStyle = gameState.levelScore >= gameState.targetScore ? COLOR.GOLD : COLOR.WHITE;
+    ctx.strokeText(targetText, uiX, uiY);
+    ctx.fillText(targetText, uiX, uiY);
+    
+    // 怪物进度
+    uiY += 40;
+    var monsterText = '怪物: ' + gameState.monstersKilled + '/' + gameState.totalMonsters;
+    ctx.fillStyle = gameState.monstersKilled >= gameState.totalMonsters ? COLOR.GOLD : COLOR.WHITE;
+    ctx.strokeText(monsterText, uiX, uiY);
+    ctx.fillText(monsterText, uiX, uiY);
+  }
+  
+  function renderLevelComplete(ctx) {
+    // 半透明遮罩
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+    ctx.fillRect(0, 0, width, height);
+    
+    // 过关文字
+    ctx.font = 'bold 56px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = COLOR.GOLD;
+    ctx.strokeStyle = COLOR.BLACK;
+    ctx.lineWidth = 4;
+    
+    var text = '第 ' + (gameState.level - 1) + ' 关完成!';
+    ctx.strokeText(text, width/2, height/2 - 30);
+    ctx.fillText(text, width/2, height/2 - 30);
+    
+    ctx.font = 'bold 32px Arial';
+    ctx.fillStyle = COLOR.WHITE;
+    var subText = '准备进入第 ' + gameState.level + ' 关...';
+    ctx.strokeText(subText, width/2, height/2 + 40);
+    ctx.fillText(subText, width/2, height/2 + 40);
+  }
 
   function tweenTreasure(frame, duration) {
     var half  = duration/2
@@ -306,7 +871,7 @@
   }
 
   //-------------------------------------------------------------------------
-  // LOAD THE MAP
+  // SETUP
   //-------------------------------------------------------------------------
   
   function setup(map) {
@@ -375,10 +940,19 @@
   document.addEventListener('keydown', function(ev) { return onkey(ev, ev.keyCode, true);  }, false);
   document.addEventListener('keyup',   function(ev) { return onkey(ev, ev.keyCode, false); }, false);
 
-  get("level.json", function(req) {
-    setup(JSON.parse(req.responseText));
-    frame();
-  });
+  // 生成第一关开始游戏
+  gameState = {
+    level: 1,
+    totalScore: 0,
+    levelScore: 0,
+    targetScore: 0,
+    monstersKilled: 0,
+    totalMonsters: 0,
+    isPaused: false,
+    levelTransition: false
+  };
+  
+  generateLevel(1);
+  frame();
 
 })();
-
